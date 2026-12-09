@@ -1,0 +1,14 @@
+services:
+  api:
+    build: .
+    restart: unless-stopped
+    ports:
+      - "3000:3000"
+    environment:
+      NODE_ENV: production
+      SANDBOX_API_SECRET: ${SANDBOX_API_SECRET:?Set SANDBOX_API_SECRET in .env}
+      DOCKER_SOCKET: /var/run/docker.sock
+      SANDBOX_IMAGE: proxima-sandbox:latest
+      SANDBOX_NETWORK: none
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock
