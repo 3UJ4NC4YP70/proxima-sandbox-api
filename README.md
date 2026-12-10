@@ -1,39 +1,51 @@
-# Proxima Sandbox API — self-hosted Docker sandboxes
+# Proxima Sandbox API — Docker workspaces plus SandboxAPI.dev proxy
 
-This repository runs **your own sandbox containers** on a Docker host. It does not use Vercel Sandbox, E2B, or another hosted code-execution provider. Proxima's server-side remote adapter can use this API by setting `SANDBOX_API_URL` to this service's base URL and `SANDBOX_API_SECRET` to its bearer secret.
+This repository has two execution paths:
 
-## Important deployment constraint
+1. A self-hosted Docker API for persistent command workspaces, compatible with Proxima's remote sandbox adapter.
+2. A server-side proxy route for SandboxAPI.dev one-shot source execution, which can run as a Vercel Function.
 
-This service cannot run its sandbox workload on Vercel Functions: Vercel Functions cannot provide the Docker daemon/socket this backend requires. Host this repo on a VM/server you control with Docker Engine installed (for example, a VPS). The Proxima application itself can remain on Vercel and connect to this privately authenticated API over HTTPS. This gives you control of the execution host, image, and storage; you are responsible for patching and maintaining that host.
+## SandboxAPI.dev proxy on Vercel
 
-## Setup on your Docker host
+In Vercel project settings, set `SANDBOX_API` to the direct API key from the SandboxAPI.dev dashboard. Set `SANDBOX_API_SECRET` to a separate long random bearer secret. Keep both server-side; never use `NEXT_PUBLIC_` prefixes. Deploy, then call this repo's endpoint:
 
-Install Docker Engine and Docker Compose, clone this repository, then:
+```js
+const response = await fetch("https://<deployment>.vercel.app/api/sandboxapi/execute", {
+  method: "POST",
+  headers: {
+    Authorization: `Bearer ${process.env.SANDBOX_API_SECRET}`,
+    "Content-Type": "application/json",
+  },
+  body: JSON.stringify({ language: "python3", code: "print(2 + 2)" }),
+});
+if (!response.ok) throw new Error(await response.text());
+console.log((await response.json()).stdout);
+```
+
+The endpoint accepts `{ language, code }`, validates it, and calls `https://api.sandboxapi.dev/v1/execute` with `Authorization: Bearer <SANDBOX_API>`. It returns the provider result. This is **one-shot code execution**; it does not give the Proxima app's current remote adapter persistent shell/file workspaces. Integrating it into the Proxima UI/agent requires updating the Proxima app to call `/api/sandboxapi/execute` with source code. Provider language availability, quota, and runtime limits depend on the SandboxAPI account.
+
+## Self-hosted persistent Docker workspaces
+
+The Docker API provides persistent command workspaces, file endpoints, and lifecycle endpoints. It does not use Vercel Sandbox, E2B, or SandboxAPI.dev for those workspace operations.
+
+### Important deployment constraint
+
+Vercel Functions cannot provide the Docker daemon/socket required to create these containers. Run the Docker workspace API on a Linux server you control with Docker Engine installed. Proxima itself may remain on Vercel and call the self-hosted API over HTTPS.
+
+### Setup on a Docker host
 
 ```bash
 cp .env.example .env
 # Set a long random SANDBOX_API_SECRET in .env
-# Build the isolated execution image, then start the API:
 docker build -t proxima-sandbox:latest ./sandbox-image
 docker compose up -d --build
 ```
 
-Put the API behind HTTPS using your reverse proxy (Caddy, nginx, etc.). The API listens on port 3000. Check `GET /api/health`.
+Put the service behind HTTPS using a reverse proxy (Caddy, nginx, etc.). The API listens on port 3000. Check `GET /api/health`.
 
-## Connect Proxima
+In the Proxima app's Vercel environment variables, set `SANDBOX_API_URL=https://<your-hostname>` (base URL only) and the matching `SANDBOX_API_SECRET`, then redeploy. Proxima's existing remote adapter calls `/api/execute`, `/api/files/write`, `/api/files/read`, and `/api/sandboxes/*` on this base URL.
 
-In the **Proxima app's Vercel environment variables**, set:
-
-- `SANDBOX_API_URL=https://<your-hostname>` — base URL only, no route suffix
-- `SANDBOX_API_SECRET=<the same secret as the API host>`
-
-Redeploy Proxima after changing the variables. Its existing remote sandbox adapter will call `/api/execute`, `/api/files/write`, `/api/files/read`, `/api/sandboxes/create`, `/api/sandboxes/stop`, and `/api/sandboxes/delete` under the base URL. The service also includes `POST /api/cloud-sandbox/command` for direct command requests.
-
-## Isolation and limitations
-
-Each Proxima workspace maps to one named Docker container and a named persistent Docker volume. Commands run as UID 1000 in the container. The container has a read-only root filesystem, no Linux capabilities, no-new-privileges, no network by default, 512 MiB memory, one CPU, and 128 process limit. Workspace files persist in their Docker volume after stop; delete removes both container and volume. Network access is disabled by default, so package installation from inside sandboxes will not work unless you deliberately change `SANDBOX_NETWORK` and accept the additional risk.
-
-**Protect the API.** Only Proxima's server should call it, using the shared bearer secret. Never expose the secret to browser code. The API container must mount `/var/run/docker.sock`; access to this socket is effectively root access to the Docker host. Keep the service patched, restrict network ingress, back up volumes as needed, and don't share the Docker host with workloads you don't trust. Resource quotas limit accidental abuse but are not a substitute for host security.
+Each workspace has a Docker container and persistent named volume. Commands run as UID 1000 with a read-only container root, no Linux capabilities, no-new-privileges, no network by default, 512 MiB memory, one CPU, and 128 processes. The API container mounts `/var/run/docker.sock`, which grants effective root control over the Docker host; protect and patch that host and restrict ingress.
 
 ## Local development
 
@@ -42,4 +54,4 @@ npm ci
 SANDBOX_API_SECRET=local-dev-secret npm run dev
 ```
 
-For actual sandbox commands, also build the image above and run the API where `/var/run/docker.sock` is available. Requests to protected routes require `Authorization: Bearer <SANDBOX_API_SECRET>`.
+Use the Docker path only where Docker Engine is available. Protected routes require `Authorization: Bearer <SANDBOX_API_SECRET>`.
